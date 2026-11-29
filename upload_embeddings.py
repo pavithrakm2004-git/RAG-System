@@ -1,3 +1,4 @@
+
 import os
 import csv
 import time
@@ -18,7 +19,7 @@ if not api_key:
     raise ValueError("Pinecone API key not found in .env file")
 
 # --------------------------------------------------
-# 2. Connect to Pinecone
+# 2. Connect to existing Pinecone index
 # --------------------------------------------------
 
 INDEX_NAME = "rag-research-papers"
@@ -29,7 +30,66 @@ index = pc.Index(INDEX_NAME)
 print("Connected to Pinecone!")
 
 # --------------------------------------------------
-# 3. Load embedding model
+# 3. Read cleaned chunks
+# --------------------------------------------------
+
+CHUNKS_FILE = "chunks/all_chunks.csv"
+
+with open(CHUNKS_FILE, "r", encoding="utf-8") as file:
+    reader = csv.DictReader(file)
+    records = list(reader)
+
+if not records:
+    raise ValueError("No chunks found. Upload cancelled.")
+
+print(f"\nCleaned chunks loaded: {len(records)}")
+
+# --------------------------------------------------
+# 4. Check existing Pinecone vectors
+# --------------------------------------------------
+
+stats = index.describe_index_stats()
+
+print("\nExisting vectors:", stats.total_vector_count)
+
+# This script is designed for the default namespace only.
+namespaces = stats.namespaces or {}
+
+if any(name not in ("", "__default__") for name in namespaces):
+    raise RuntimeError(
+        "Additional Pinecone namespaces detected. "
+        "Upload cancelled to protect existing data."
+    )
+
+# --------------------------------------------------
+# 5. Remove old vectors
+# --------------------------------------------------
+
+print("\nRemoving old vectors from the default namespace...")
+
+if stats.total_vector_count > 0:
+    index.delete(delete_all=True)
+
+    # Wait until old vectors are deleted
+    for attempt in range(60):
+
+        time.sleep(3)
+
+        current_stats = index.describe_index_stats()
+
+        if current_stats.total_vector_count == 0:
+            break
+
+    else:
+        raise RuntimeError(
+            "Old vectors were not fully deleted. "
+            "Please check Pinecone before continuing."
+        )
+
+print("Old vectors deleted successfully!")
+
+# --------------------------------------------------
+# 6. Load embedding model
 # --------------------------------------------------
 
 print("\nLoading embedding model...")
@@ -39,26 +99,12 @@ model = SentenceTransformer("all-MiniLM-L6-v2")
 print("Embedding model loaded!")
 
 # --------------------------------------------------
-# 4. Read document chunks
-# --------------------------------------------------
-
-CHUNKS_FILE = "chunks/all_chunks.csv"
-
-records = []
-
-with open(CHUNKS_FILE, "r", encoding="utf-8") as file:
-    reader = csv.DictReader(file)
-    records = list(reader)
-
-print(f"\nTotal chunks loaded: {len(records)}")
-
-# --------------------------------------------------
-# 5. Generate embeddings and upload
+# 7. Generate embeddings and upload
 # --------------------------------------------------
 
 BATCH_SIZE = 10
 
-print("\nGenerating embeddings and uploading to Pinecone...")
+print("\nGenerating embeddings and uploading...")
 
 for start in range(0, len(records), BATCH_SIZE):
 
@@ -66,7 +112,6 @@ for start in range(0, len(records), BATCH_SIZE):
 
     texts = [row["text"] for row in batch]
 
-    # Generate 384-dimensional embeddings
     embeddings = model.encode(
         texts,
         convert_to_numpy=True
@@ -87,7 +132,6 @@ for start in range(0, len(records), BATCH_SIZE):
             }
         })
 
-    # Upload batch
     index.upsert(vectors=vectors)
 
     uploaded = min(start + len(batch), len(records))
@@ -95,19 +139,32 @@ for start in range(0, len(records), BATCH_SIZE):
     print(f"Uploaded {uploaded}/{len(records)} chunks")
 
 # --------------------------------------------------
-# 6. Verify upload
+# 8. Verify final upload
 # --------------------------------------------------
 
-print("\nWaiting for Pinecone to update...")
+print("\nVerifying Pinecone upload...")
 
-time.sleep(5)
+for attempt in range(60):
 
-stats = index.describe_index_stats()
+    time.sleep(3)
+
+    final_stats = index.describe_index_stats()
+
+    if final_stats.total_vector_count == len(records):
+        break
+
+else:
+    raise RuntimeError(
+        "Final vector count does not match uploaded chunks."
+    )
 
 print("\n" + "=" * 55)
-print("PINECONE UPLOAD COMPLETED")
+print("PINECONE UPDATE COMPLETED")
 print("=" * 55)
 
 print("Index name:", INDEX_NAME)
-print("Total vectors stored:", stats.total_vector_count)
-print("Index dimensions:", stats.dimension)
+print("Old vectors replaced successfully")
+print("New chunks uploaded:", len(records))
+print("Total vectors stored:", final_stats.total_vector_count)
+print("Index dimensions:", final_stats.dimension)
+print("=" * 55)

@@ -1,6 +1,7 @@
 
 from pathlib import Path
 import csv
+import re
 
 INPUT_FOLDER = Path("extracted_text")
 OUTPUT_FOLDER = Path("chunks")
@@ -12,6 +13,47 @@ CHUNK_OVERLAP = 80
 
 all_chunks = []
 
+
+def clean_document(text):
+    # Separate the document into individual pages
+    pages = re.split(r"--- Page \d+ ---", text)
+
+    cleaned_pages = []
+    references_found = False
+
+    for page in pages:
+        page = page.strip()
+
+        if not page:
+            continue
+
+        # Once References/Bibliography starts,
+        # ignore this page and every page after it
+        if references_found:
+            break
+
+        # Detect the beginning of References/Bibliography
+        references = re.search(
+            r"(?im)^\s*(References|Bibliography)\s*$",
+            page
+        )
+
+        if references:
+            references_found = True
+
+            # Keep only text before the references heading
+            page = page[:references.start()].strip()
+
+        # Skip table-of-contents pages
+        if re.search(r"(?im)^\s*Contents\s*$", page):
+            continue
+
+        if page:
+            cleaned_pages.append(page)
+
+    return "\n".join(cleaned_pages)
+
+
 def create_chunks(text, chunk_size, overlap):
     words = text.split()
     chunks = []
@@ -20,12 +62,10 @@ def create_chunks(text, chunk_size, overlap):
 
     while start < len(words):
         end = start + chunk_size
-
         chunk_words = words[start:end]
-        chunk_text = " ".join(chunk_words)
 
-        if chunk_text.strip():
-            chunks.append(chunk_text)
+        if len(chunk_words) >= 80:
+            chunks.append(" ".join(chunk_words))
 
         if end >= len(words):
             break
@@ -36,23 +76,26 @@ def create_chunks(text, chunk_size, overlap):
 
 
 print("=" * 55)
-print("DOCUMENT CHUNKING")
+print("CLEANED DOCUMENT CHUNKING")
 print("=" * 55)
 
-text_files = list(INPUT_FOLDER.glob("*.txt"))
+text_files = sorted(INPUT_FOLDER.glob("*.txt"))
 
 for file_path in text_files:
 
-    text = file_path.read_text(encoding="utf-8")
+    original_text = file_path.read_text(encoding="utf-8")
+
+    cleaned_text = clean_document(original_text)
 
     chunks = create_chunks(
-        text,
+        cleaned_text,
         CHUNK_SIZE,
         CHUNK_OVERLAP
     )
 
     print(f"\nPaper: {file_path.name}")
-    print(f"Total words: {len(text.split())}")
+    print(f"Original words: {len(original_text.split())}")
+    print(f"Cleaned words: {len(cleaned_text.split())}")
     print(f"Chunks created: {len(chunks)}")
 
     for index, chunk in enumerate(chunks, start=1):
@@ -65,10 +108,10 @@ for file_path in text_files:
         })
 
 
-# Save all chunks into one CSV file
 output_file = OUTPUT_FOLDER / "all_chunks.csv"
 
 with open(output_file, "w", encoding="utf-8", newline="") as file:
+
     fieldnames = [
         "chunk_id",
         "source",
@@ -83,9 +126,9 @@ with open(output_file, "w", encoding="utf-8", newline="") as file:
 
 
 print("\n" + "=" * 55)
-print("CHUNKING COMPLETED")
+print("CLEANED CHUNKING COMPLETED")
 print("=" * 55)
 
-print(f"Total papers processed: {len(text_files)}")
-print(f"Total chunks created: {len(all_chunks)}")
+print(f"Total papers: {len(text_files)}")
+print(f"Total cleaned chunks: {len(all_chunks)}")
 print(f"Saved to: {output_file}")
