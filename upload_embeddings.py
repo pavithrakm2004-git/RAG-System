@@ -4,126 +4,105 @@ import csv
 import time
 
 from dotenv import load_dotenv
-from sentence_transformers import SentenceTransformer
 from pinecone import Pinecone
+from google import genai
+from google.genai import types
 
-# --------------------------------------------------
-# 1. Load API key
-# --------------------------------------------------
-
+# 1. Load API keys
 load_dotenv()
 
-api_key = os.getenv("PINECONE_API_KEY")
+pinecone_key = os.getenv("PINECONE_API_KEY")
+gemini_key = os.getenv("GEMINI_API_KEY")
 
-if not api_key:
-    raise ValueError("Pinecone API key not found in .env file")
+if not pinecone_key or not gemini_key:
+    raise ValueError("API keys missing from .env file!")
 
-# --------------------------------------------------
-# 2. Connect to existing Pinecone index
-# --------------------------------------------------
+# 2. Connect to services
+gemini_client = genai.Client(api_key=gemini_key)
 
-INDEX_NAME = "rag-research-papers"
+INDEX_NAME = "rag-research-papers-gemini"
 
-pc = Pinecone(api_key=api_key)
+pc = Pinecone(api_key=pinecone_key)
 index = pc.Index(INDEX_NAME)
 
-print("Connected to Pinecone!")
+print("Connected to Gemini and Pinecone!")
 
-# --------------------------------------------------
-# 3. Read cleaned chunks
-# --------------------------------------------------
-
+# 3. Read chunks
 CHUNKS_FILE = "chunks/all_chunks.csv"
 
 with open(CHUNKS_FILE, "r", encoding="utf-8") as file:
-    reader = csv.DictReader(file)
-    records = list(reader)
+    records = list(csv.DictReader(file))
 
 if not records:
-    raise ValueError("No chunks found. Upload cancelled.")
+    raise ValueError("No chunks found!")
 
-print(f"\nCleaned chunks loaded: {len(records)}")
+print("Total chunks:", len(records))
 
-# --------------------------------------------------
-# 4. Check existing Pinecone vectors
-# --------------------------------------------------
-
-stats = index.describe_index_stats()
-
-print("\nExisting vectors:", stats.total_vector_count)
-
-# This script is designed for the default namespace only.
-namespaces = stats.namespaces or {}
-
-if any(name not in ("", "__default__") for name in namespaces):
-    raise RuntimeError(
-        "Additional Pinecone namespaces detected. "
-        "Upload cancelled to protect existing data."
-    )
-
-# --------------------------------------------------
-# 5. Remove old vectors
-# --------------------------------------------------
-
-print("\nRemoving old vectors from the default namespace...")
-
-if stats.total_vector_count > 0:
-    index.delete(delete_all=True)
-
-    # Wait until old vectors are deleted
-    for attempt in range(60):
-
-        time.sleep(3)
-
-        current_stats = index.describe_index_stats()
-
-        if current_stats.total_vector_count == 0:
-            break
-
-    else:
-        raise RuntimeError(
-            "Old vectors were not fully deleted. "
-            "Please check Pinecone before continuing."
-        )
-
-print("Old vectors deleted successfully!")
-
-# --------------------------------------------------
-# 6. Load embedding model
-# --------------------------------------------------
-
-print("\nLoading embedding model...")
-
-model = SentenceTransformer("all-MiniLM-L6-v2")
-
-print("Embedding model loaded!")
-
-# --------------------------------------------------
-# 7. Generate embeddings and upload
-# --------------------------------------------------
-
+# 4. Upload missing chunks only
 BATCH_SIZE = 10
+uploaded_count = 0
+skipped_count = 0
 
-print("\nGenerating embeddings and uploading...")
+print("\nChecking existing vectors...")
 
 for start in range(0, len(records), BATCH_SIZE):
 
     batch = records[start:start + BATCH_SIZE]
 
-    texts = [row["text"] for row in batch]
+    # Check which IDs already exist
+    ids = [row["chunk_id"] for row in batch]
+    existing = index.fetch(ids=ids)
 
-    embeddings = model.encode(
-        texts,
-        convert_to_numpy=True
-    )
+    existing_ids = set(existing.vectors.keys())
 
+    missing_records = [
+        row for row in batch
+        if row["chunk_id"] not in existing_ids
+    ]
+
+    skipped_count += len(existing_ids)
+
+    if not missing_records:
+        print(f"Batch {start + 1}: Already uploaded. Skipping.")
+        continue
+
+    texts = [row["text"] for row in missing_records]
+
+    print(f"\nGenerating embeddings for {len(texts)} chunks...")
+
+    # 5. Handle Gemini rate limits
+    while True:
+        try:
+            response = gemini_client.models.embed_content(
+                model="gemini-embedding-001",
+                contents=texts,
+                config=types.EmbedContentConfig(
+                    task_type="RETRIEVAL_DOCUMENT",
+                    output_dimensionality=768
+                )
+            )
+            break
+
+        except Exception as error:
+            error_message = str(error)
+
+            if "429" in error_message or "RESOURCE_EXHAUSTED" in error_message:
+                print("Gemini rate limit reached.")
+                print("Waiting 65 seconds before retrying...")
+                time.sleep(65)
+            else:
+                raise
+
+    # 6. Prepare Pinecone vectors
     vectors = []
 
-    for row, embedding in zip(batch, embeddings):
+    for row, embedding in zip(
+        missing_records, response.embeddings
+    ):
 
         vectors.append({
             "id": row["chunk_id"],
-            "values": embedding.tolist(),
+            "values": embedding.values,
             "metadata": {
                 "text": row["text"],
                 "source": row["source"],
@@ -132,39 +111,40 @@ for start in range(0, len(records), BATCH_SIZE):
             }
         })
 
+    # 7. Upload
     index.upsert(vectors=vectors)
 
-    uploaded = min(start + len(batch), len(records))
+    uploaded_count += len(vectors)
 
-    print(f"Uploaded {uploaded}/{len(records)} chunks")
+    print(
+        f"Uploaded this run: {uploaded_count} | "
+        f"Already present: {skipped_count}"
+    )
 
-# --------------------------------------------------
+    time.sleep(2)
+
 # 8. Verify final upload
-# --------------------------------------------------
-
 print("\nVerifying Pinecone upload...")
 
 for attempt in range(60):
-
     time.sleep(3)
-
     final_stats = index.describe_index_stats()
 
     if final_stats.total_vector_count == len(records):
         break
-
 else:
     raise RuntimeError(
-        "Final vector count does not match uploaded chunks."
+        f"Expected {len(records)} vectors, "
+        f"but found {final_stats.total_vector_count}"
     )
 
-print("\n" + "=" * 55)
-print("PINECONE UPDATE COMPLETED")
-print("=" * 55)
+print("\n" + "=" * 45)
+print("GEMINI EMBEDDING UPLOAD COMPLETED!")
+print("=" * 45)
 
-print("Index name:", INDEX_NAME)
-print("Old vectors replaced successfully")
-print("New chunks uploaded:", len(records))
-print("Total vectors stored:", final_stats.total_vector_count)
-print("Index dimensions:", final_stats.dimension)
-print("=" * 55)
+print("Index:", INDEX_NAME)
+print("Total vectors:", final_stats.total_vector_count)
+print("Dimensions:", final_stats.dimension)
+print("Newly uploaded:", uploaded_count)
+print("Already present:", skipped_count)
+print("=" * 45)

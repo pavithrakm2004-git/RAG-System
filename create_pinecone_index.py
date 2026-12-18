@@ -14,7 +14,8 @@ if not api_key:
 # Connect to Pinecone
 pc = Pinecone(api_key=api_key)
 
-INDEX_NAME = "rag-research-papers"
+# New Gemini embedding index
+INDEX_NAME = "rag-research-papers-gemini"
 
 # Check whether the index already exists
 existing_indexes = [index.name for index in pc.indexes.list()]
@@ -23,11 +24,11 @@ if INDEX_NAME in existing_indexes:
     print("Index already exists:", INDEX_NAME)
 
 else:
-    print("Creating Pinecone index...")
+    print("Creating new Pinecone index...")
 
     pc.indexes.create(
         name=INDEX_NAME,
-        dimension=384,
+        dimension=768,
         metric="cosine",
         vector_type="dense",
         deployment={
