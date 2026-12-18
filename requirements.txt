@@ -1,11 +1,6 @@
-chromadb
-google-genai
-pinecone
-PyMuPDF
-pypdf
-python-dotenv
-requests
-sentence-transformers
 fastapi
 uvicorn
-gunicorn
+google-genai
+pinecone
+sentence-transformers
+python-dotenv
