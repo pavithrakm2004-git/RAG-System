@@ -1,3 +1,4 @@
+
 import os
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
@@ -45,6 +46,11 @@ gemini_client = genai.Client(api_key=gemini_key)
 # --------------------------------------------------
 
 def answer_question(question):
+
+    question = question.strip()
+
+    if not question:
+        raise ValueError("Please enter a question.")
 
     # Convert question into an embedding
     query_embedding = embedding_model.encode(
@@ -119,45 +125,3 @@ ANSWER:
     )
 
     return response.text, sources
-
-
-# --------------------------------------------------
-# 6. Interactive question-answering
-# --------------------------------------------------
-
-print("\n==========================================")
-print("   RAG RESEARCH PAPER ASSISTANT")
-print("==========================================")
-
-print("Ask questions about your 5 research papers.")
-print("Type 'exit' to stop.")
-
-while True:
-
-    question = input("\nYour question: ").strip()
-
-    if question.lower() == "exit":
-        print("\nThank you for using the RAG assistant!")
-        break
-
-    if not question:
-        print("Please enter a question.")
-        continue
-
-    try:
-        answer, sources = answer_question(question)
-
-        print("\nGENERATED ANSWER")
-        print("=" * 60)
-        print(answer)
-
-        print("\nRETRIEVED SOURCES")
-        print("=" * 60)
-
-        for source in sources:
-            print("-", source)
-
-        print("=" * 60)
-
-    except Exception as error:
-        print("\nError:", error)

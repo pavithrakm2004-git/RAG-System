@@ -6,3 +6,6 @@ pypdf
 python-dotenv
 requests
 sentence-transformers
+fastapi
+uvicorn
+gunicorn
