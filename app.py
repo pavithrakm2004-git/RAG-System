@@ -11,6 +11,7 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:3000",
         "https://rag-research-assistant-pcdzul1hn-pavithrakm657-4505.vercel.app",
+        "https://rag-research-assistant-self.vercel.app",
     ],
     allow_credentials=True,
     allow_methods=["*"],
